@@ -1,0 +1,33 @@
+﻿-- examples/fib.hum --
+-- Portable Fibonacci sequence printer (works on both Host VM and M68k)
+
+/put_uint n.l
+    ? n >= 10
+        q.l <- 0
+        rem.l <- n
+        @ rem >= 10
+            rem <- rem - 10
+            q <- q + 1
+        ;
+        put_uint q
+        syscall 0 (rem + 48)
+        <-
+    ;
+    syscall 0 (n + 48)
+\
+
+/main
+    syscall 1 "HUM Fibonacci Sequence:\n"
+    a.l <- 0
+    b.l <- 1
+    i.l <- 0
+    @ i < 15
+        put_uint a
+        syscall 1 "\n"
+        next.l <- a + b
+        a <- b
+        b <- next
+        i <- i + 1
+    ;
+    <- 0
+\
