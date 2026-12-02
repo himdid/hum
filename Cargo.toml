@@ -1,0 +1,15 @@
+﻿[package]
+name = "hum"
+version = "0.2.0"
+edition = "2021"
+description = "The HUM bare-metal & standalone systems programming language, compiler, and VM"
+
+[lib]
+name = "humc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hum"
+path = "src/main.rs"
+
+[dependencies]
