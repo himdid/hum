@@ -1,7 +1,6 @@
-@'
-# HUM Programming Language
-
 **HUM** is a minimalist, bare-metal systems programming language with explicit bus widths (`.b`, `.w`, `.l`), zero hidden allocations, direct memory-mapped I/O, a built-in standalone VM, and a native Motorola 68000 machine-code backend.
+
+[HUM Programming Language.pdf](https://github.com/user-attachments/files/35790221/HUM.Programming.Language.pdf)
 
 ## Quick Start
 
