@@ -1,44 +1,33 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenKind {
-    // Routine & Block Delimiters
-    Slash,      // /
-    Backslash,  // \
-    At,         // @ (loop)
-    Question,   // ? (conditional)
-    Semicolon,  // ; (terminates @ or ?)
-
-    // Width Suffixes (.b, .w, .l)
-    DotB,
-    DotW,
-    DotL,
-
-    // Hardware & Control Verbs
-    Halt,       // halt
-    Trap,       // trap <0..15>
-    Syscall,    // syscall <id> [a1] [a2] [a3]
-    Brk,        // brk (break out of @ loop)
-    Call,       // call <addr> (indirect JSR to raw address)
-
-    // Identifiers & Literals
+    // Literals & Identifiers
     Ident(String),
     IntLit(u32),
     CharLit(u8),
     StrLit(Vec<u8>),
 
-    // Grouping
-    LParen,
-    RParen,
+    // Width suffixes
+    DotB,
+    DotW,
+    DotL,
+
+    // Sigils & Delimiters
+    Slash,      // /
+    Backslash,  // \
+    Semicolon,  // ;
+    Question,   // ?
+    At,         // @
+    LeftArrow,  // <-
+    Eq,         // =
+    LParen,     // (
+    RParen,     // )
 
     // Operators
-    LeftArrow,  // <- (assignment, bus write, or bare `<- expr` return)
-    Eq,         // =  (top-level constant)
     Plus,       // +
     Minus,      // -
     Star,       // *
     Amp,        // &
-    AmpAmp,     // &&
     Pipe,       // |
-    PipePipe,   // ||
     Caret,      // ^
     Shl,        // <<
     Shr,        // >>
@@ -48,11 +37,21 @@ pub enum TokenKind {
     Gt,         // >
     LtEq,       // <=
     GtEq,       // >=
+    AmpAmp,     // &&
+    PipePipe,   // ||
 
+    // Keywords
+    Syscall,
+    Trap,
+    Halt,
+    Brk,
+    Call,
+
+    Newline,
     Eof,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Token {
     pub kind: TokenKind,
     pub line: usize,
@@ -66,7 +65,12 @@ pub struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     pub fn new(source: &'a str) -> Self {
-        Self { src: source.as_bytes(), pos: 0, line: 1 }
+        let clean = source.strip_prefix('\u{FEFF}').unwrap_or(source);
+        Self {
+            src: clean.as_bytes(),
+            pos: 0,
+            line: 1,
+        }
     }
 
     fn peek(&self) -> Option<u8> {
@@ -78,73 +82,258 @@ impl<'a> Lexer<'a> {
     }
 
     fn advance(&mut self) -> Option<u8> {
-        let ch = self.peek()?;
+        let b = self.peek()?;
         self.pos += 1;
-        if ch == b'\n' {
+        if b == b'\n' {
             self.line += 1;
         }
-        Some(ch)
-    }
-
-    fn skip_whitespace_and_comments(&mut self) {
-        loop {
-            while let Some(ch) = self.peek() {
-                if ch.is_ascii_whitespace() {
-                    self.advance();
-                } else {
-                    break;
-                }
-            }
-            if self.peek() == Some(b'-') && self.peek_next() == Some(b'-') {
-                while let Some(ch) = self.advance() {
-                    if ch == b'\n' {
-                        break;
-                    }
-                }
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn parse_escape(&mut self, line: usize) -> Result<u8, String> {
-        match self.advance() {
-            Some(b'n') => Ok(b'\n'),
-            Some(b'r') => Ok(b'\r'),
-            Some(b't') => Ok(b'\t'),
-            Some(b'0') => Ok(0),
-            Some(b'\\') => Ok(b'\\'),
-            Some(b'\'') => Ok(b'\''),
-            Some(b'"') => Ok(b'"'),
-            other => Err(format!("Line {}: invalid escape {:?}", line, other)),
-        }
+        Some(b)
     }
 
     pub fn tokenize(&mut self) -> Result<Vec<Token>, String> {
         let mut tokens = Vec::new();
 
-        loop {
-            self.skip_whitespace_and_comments();
+        while let Some(b) = self.peek() {
             let line = self.line;
 
-            let Some(ch) = self.advance() else {
-                tokens.push(Token { kind: TokenKind::Eof, line });
-                break;
-            };
+            // Whitespace (advance() increments self.line on '\n')
+            if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' {
+                self.advance();
+                continue;
+            }
 
-            let kind = match ch {
+            // Line comment `-- ...`
+            if b == b'-' && self.peek_next() == Some(b'-') {
+                while let Some(c) = self.peek() {
+                    if c == b'\n' {
+                        break;
+                    }
+                    self.advance();
+                }
+                continue;
+            }
+
+            // Width suffixes `.b`, `.w`, `.l`
+            if b == b'.' {
+                self.advance();
+                match self.advance() {
+                    Some(b'b') => tokens.push(Token { kind: TokenKind::DotB, line }),
+                    Some(b'w') => tokens.push(Token { kind: TokenKind::DotW, line }),
+                    Some(b'l') => tokens.push(Token { kind: TokenKind::DotL, line }),
+                    other => {
+                        return Err(format!(
+                            "Line {}: invalid width suffix '.{:?}' (expected .b, .w, or .l)",
+                            line,
+                            other.map(|c| c as char)
+                        ));
+                    }
+                }
+                continue;
+            }
+
+            // String literal `"..."`
+            if b == b'"' {
+                self.advance();
+                let mut bytes = Vec::new();
+                loop {
+                    match self.advance() {
+                        None => return Err(format!("Line {}: unterminated string literal", line)),
+                        Some(b'"') => break,
+                        Some(b'\\') => match self.advance() {
+                            Some(b'n') => bytes.push(b'\n'),
+                            Some(b'r') => bytes.push(b'\r'),
+                            Some(b't') => bytes.push(b'\t'),
+                            Some(b'0') => bytes.push(0),
+                            Some(b'\\') => bytes.push(b'\\'),
+                            Some(b'"') => bytes.push(b'"'),
+                            Some(other) => {
+                                return Err(format!("Line {}: unknown escape '\\{}'", line, other as char));
+                            }
+                            None => return Err(format!("Line {}: unterminated escape", line)),
+                        },
+                        Some(ch) => bytes.push(ch),
+                    }
+                }
+                tokens.push(Token {
+                    kind: TokenKind::StrLit(bytes),
+                    line,
+                });
+                continue;
+            }
+
+            // Character literal `'a'`
+            if b == b'\'' {
+                self.advance();
+                let ch = match self.advance() {
+                    Some(b'\\') => match self.advance() {
+                        Some(b'n') => b'\n',
+                        Some(b'r') => b'\r',
+                        Some(b't') => b'\t',
+                        Some(b'0') => 0,
+                        Some(b'\\') => b'\\',
+                        Some(b'\'') => b'\'',
+                        _ => return Err(format!("Line {}: invalid char escape", line)),
+                    },
+                    Some(c) => c,
+                    None => return Err(format!("Line {}: unterminated char literal", line)),
+                };
+                if self.advance() != Some(b'\'') {
+                    return Err(format!("Line {}: expected closing single quote", line));
+                }
+                tokens.push(Token {
+                    kind: TokenKind::CharLit(ch),
+                    line,
+                });
+                continue;
+            }
+
+            // Hex literal `$FF0000`
+            if b == b'$' {
+                self.advance();
+                let start = self.pos;
+                while let Some(c) = self.peek() {
+                    if c.is_ascii_hexdigit() || c == b'_' {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                let raw = std::str::from_utf8(&self.src[start..self.pos])
+                    .unwrap()
+                    .replace('_', "");
+                let val = u32::from_str_radix(&raw, 16)
+                    .map_err(|_| format!("Line {}: invalid hex literal '${}'", line, raw))?;
+                tokens.push(Token {
+                    kind: TokenKind::IntLit(val),
+                    line,
+                });
+                continue;
+            }
+
+            // Numeric literal (`0x...` or decimal)
+            if b.is_ascii_digit() {
+                if b == b'0' && matches!(self.peek_next(), Some(b'x' | b'X')) {
+                    self.advance();
+                    self.advance();
+                    let start = self.pos;
+                    while let Some(c) = self.peek() {
+                        if c.is_ascii_hexdigit() || c == b'_' {
+                            self.advance();
+                        } else {
+                            break;
+                        }
+                    }
+                    let raw = std::str::from_utf8(&self.src[start..self.pos])
+                        .unwrap()
+                        .replace('_', "");
+                    let val = u32::from_str_radix(&raw, 16)
+                        .map_err(|_| format!("Line {}: invalid hex literal '0x{}'", line, raw))?;
+                    tokens.push(Token {
+                        kind: TokenKind::IntLit(val),
+                        line,
+                    });
+                } else {
+                    let start = self.pos;
+                    while let Some(c) = self.peek() {
+                        if c.is_ascii_digit() || c == b'_' {
+                            self.advance();
+                        } else {
+                            break;
+                        }
+                    }
+                    let raw = std::str::from_utf8(&self.src[start..self.pos])
+                        .unwrap()
+                        .replace('_', "");
+                    let val = raw
+                        .parse::<u32>()
+                        .map_err(|_| format!("Line {}: invalid integer '{}'", line, raw))?;
+                    tokens.push(Token {
+                        kind: TokenKind::IntLit(val),
+                        line,
+                    });
+                }
+                continue;
+            }
+
+            // Identifiers & Keywords
+            if b.is_ascii_alphabetic() || b == b'_' {
+                let start = self.pos;
+                while let Some(c) = self.peek() {
+                    if c.is_ascii_alphanumeric() || c == b'_' {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                let word = std::str::from_utf8(&self.src[start..self.pos]).unwrap();
+                let kind = match word {
+                    "syscall" => TokenKind::Syscall,
+                    "trap" => TokenKind::Trap,
+                    "halt" => TokenKind::Halt,
+                    "brk" => TokenKind::Brk,
+                    "call" => TokenKind::Call,
+                    _ => TokenKind::Ident(word.to_string()),
+                };
+                tokens.push(Token { kind, line });
+                continue;
+            }
+
+            // Multi-char and single-char punctuation/operators
+            self.advance();
+            let kind = match b {
                 b'/' => TokenKind::Slash,
                 b'\\' => TokenKind::Backslash,
-                b'@' => TokenKind::At,
-                b'?' => TokenKind::Question,
                 b';' => TokenKind::Semicolon,
+                b'?' => TokenKind::Question,
+                b'@' => TokenKind::At,
                 b'(' => TokenKind::LParen,
                 b')' => TokenKind::RParen,
                 b'+' => TokenKind::Plus,
                 b'-' => TokenKind::Minus,
                 b'*' => TokenKind::Star,
                 b'^' => TokenKind::Caret,
-
+                b'<' => match self.peek() {
+                    Some(b'-') => {
+                        self.advance();
+                        TokenKind::LeftArrow
+                    }
+                    Some(b'<') => {
+                        self.advance();
+                        TokenKind::Shl
+                    }
+                    Some(b'=') => {
+                        self.advance();
+                        TokenKind::LtEq
+                    }
+                    _ => TokenKind::Lt,
+                },
+                b'>' => match self.peek() {
+                    Some(b'>') => {
+                        self.advance();
+                        TokenKind::Shr
+                    }
+                    Some(b'=') => {
+                        self.advance();
+                        TokenKind::GtEq
+                    }
+                    _ => TokenKind::Gt,
+                },
+                b'=' => {
+                    if self.peek() == Some(b'=') {
+                        self.advance();
+                        TokenKind::EqEq
+                    } else {
+                        TokenKind::Eq
+                    }
+                }
+                b'!' => {
+                    if self.peek() == Some(b'=') {
+                        self.advance();
+                        TokenKind::NotEq
+                    } else {
+                        return Err(format!("Line {}: unexpected '!' (use '!=')", line));
+                    }
+                }
                 b'&' => {
                     if self.peek() == Some(b'&') {
                         self.advance();
@@ -161,169 +350,18 @@ impl<'a> Lexer<'a> {
                         TokenKind::Pipe
                     }
                 }
-
-                b'.' => match self.advance() {
-                    Some(b'b') => TokenKind::DotB,
-                    Some(b'w') => TokenKind::DotW,
-                    Some(b'l') => TokenKind::DotL,
-                    other => return Err(format!("Line {}: expected .b/.w/.l, got {:?}", line, other)),
-                },
-
-                b'<' => {
-                    if self.peek() == Some(b'-') {
-                        self.advance();
-                        TokenKind::LeftArrow
-                    } else if self.peek() == Some(b'=') {
-                        self.advance();
-                        TokenKind::LtEq
-                    } else if self.peek() == Some(b'<') {
-                        self.advance();
-                        TokenKind::Shl
-                    } else {
-                        TokenKind::Lt
-                    }
+                other => {
+                    return Err(format!("Line {}: unexpected byte 0x{:02X}", line, other));
                 }
-
-                b'=' => {
-                    if self.peek() == Some(b'=') {
-                        self.advance();
-                        TokenKind::EqEq
-                    } else {
-                        TokenKind::Eq
-                    }
-                }
-
-                b'!' => {
-                    if self.peek() == Some(b'=') {
-                        self.advance();
-                        TokenKind::NotEq
-                    } else {
-                        return Err(format!("Line {}: unexpected '!'", line));
-                    }
-                }
-
-                b'>' => {
-                    if self.peek() == Some(b'=') {
-                        self.advance();
-                        TokenKind::GtEq
-                    } else if self.peek() == Some(b'>') {
-                        self.advance();
-                        TokenKind::Shr
-                    } else {
-                        TokenKind::Gt
-                    }
-                }
-
-                b'\'' => {
-                    let byte = match self.advance() {
-                        Some(b'\\') => self.parse_escape(line)?,
-                        Some(b) => b,
-                        None => return Err(format!("Line {}: unterminated char literal", line)),
-                    };
-                    if self.advance() != Some(b'\'') {
-                        return Err(format!("Line {}: expected closing quote", line));
-                    }
-                    TokenKind::CharLit(byte)
-                }
-
-                b'"' => {
-                    let mut bytes = Vec::new();
-                    loop {
-                        match self.advance() {
-                            Some(b'"') => break,
-                            Some(b'\\') => bytes.push(self.parse_escape(line)?),
-                            Some(b) => bytes.push(b),
-                            None => return Err(format!("Line {}: unterminated string literal", line)),
-                        }
-                    }
-                    TokenKind::StrLit(bytes)
-                }
-
-                b'$' => {
-                    let start = self.pos;
-                    while let Some(c) = self.peek() {
-                        if c.is_ascii_hexdigit() || c == b'_' {
-                            self.advance();
-                        } else {
-                            break;
-                        }
-                    }
-                    let hex_str: String = std::str::from_utf8(&self.src[start..self.pos])
-                        .unwrap()
-                        .chars()
-                        .filter(|&c| c != '_')
-                        .collect();
-                    let val = u32::from_str_radix(&hex_str, 16)
-                        .map_err(|_| format!("Line {}: invalid $hex literal", line))?;
-                    TokenKind::IntLit(val)
-                }
-
-                b'0'..=b'9' => {
-                    if ch == b'0' && matches!(self.peek(), Some(b'x' | b'X')) {
-                        self.advance();
-                        let start = self.pos;
-                        while let Some(c) = self.peek() {
-                            if c.is_ascii_hexdigit() || c == b'_' {
-                                self.advance();
-                            } else {
-                                break;
-                            }
-                        }
-                        let hex_str: String = std::str::from_utf8(&self.src[start..self.pos])
-                            .unwrap()
-                            .chars()
-                            .filter(|&c| c != '_')
-                            .collect();
-                        let val = u32::from_str_radix(&hex_str, 16)
-                            .map_err(|_| format!("Line {}: invalid 0x literal", line))?;
-                        TokenKind::IntLit(val)
-                    } else {
-                        let start = self.pos - 1;
-                        while let Some(c) = self.peek() {
-                            if c.is_ascii_digit() || c == b'_' {
-                                self.advance();
-                            } else {
-                                break;
-                            }
-                        }
-                        let dec_str: String = std::str::from_utf8(&self.src[start..self.pos])
-                            .unwrap()
-                            .chars()
-                            .filter(|&c| c != '_')
-                            .collect();
-                        let val = dec_str
-                            .parse::<u32>()
-                            .map_err(|_| format!("Line {}: invalid integer", line))?;
-                        TokenKind::IntLit(val)
-                    }
-                }
-
-                b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
-                    let start = self.pos - 1;
-                    while let Some(c) = self.peek() {
-                        if c.is_ascii_alphanumeric() || c == b'_' {
-                            self.advance();
-                        } else {
-                            break;
-                        }
-                    }
-                    let word = std::str::from_utf8(&self.src[start..self.pos]).unwrap();
-                    match word {
-                        "halt"    => TokenKind::Halt,
-                        "trap"    => TokenKind::Trap,
-                        "syscall" => TokenKind::Syscall,
-                        "brk"     => TokenKind::Brk,
-                        "call"    => TokenKind::Call,
-                        _ => TokenKind::Ident(word.to_string()),
-                    }
-                }
-
-                _ => return Err(format!("Line {}: unexpected byte 0x{:02X}", line, ch)),
             };
 
             tokens.push(Token { kind, line });
         }
 
+        tokens.push(Token {
+            kind: TokenKind::Eof,
+            line: self.line,
+        });
         Ok(tokens)
     }
 }
